@@ -1,7 +1,7 @@
 # 2D stress and strain rosette analyser
 Static web app (HTML, SVG, JavaScript; no dependencies). Open `index.html`, or run tests with `node test.js`.
 
-**Live app:** _add your GitHub Pages link_
+**Live app:** _ https://ebby-matika.github.io/Practical-Assignment/_
 
 ## Sign conventions and units
 - Tension and extension positive. Positive τxy acts in +y on the +x face.
