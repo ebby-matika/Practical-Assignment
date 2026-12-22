@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2D stress and strain rosette analyser</title>
+<style>
+:root{--ink:#17263a;--paper:#f3f6f8;--line:#c5d0da;--blue:#1763a6;--red:#b8322a;--green:#1d7a55}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,sans-serif;color:var(--ink);background:var(--paper)}
+main{max-width:1100px;margin:auto;padding:16px}
+h1{font-size:1.5rem;margin:0 0 12px}h2{font-size:1.05rem;margin:0 0 8px}
+nav button{font:inherit;padding:8px 18px;border:1px solid var(--ink);background:#fff;cursor:pointer}
+nav button[aria-pressed=true]{background:var(--ink);color:#fff}
+.in{display:flex;flex-wrap:wrap;gap:12px;margin:14px 0}
+label{display:grid;gap:2px}input,select{font:inherit;padding:6px;width:150px;border:1px solid var(--line)}
+input[type=range]{width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
+section{background:#fff;border:1px solid var(--line);padding:12px}
+svg{width:100%;height:auto;font-size:12px;touch-action:none}
+table{width:100%;border-collapse:collapse}td{border-bottom:1px solid var(--line);padding:4px}td+td{text-align:right;font-variant-numeric:tabular-nums}
+#err{color:var(--red);min-height:1.5em}
+</style>
+</head>
+<body>
+<main>
+<h1>2D stress and strain rosette analyser</h1>
+<nav><button id="bS" aria-pressed="true">Stress analysis</button><button id="bR" aria-pressed="false">Strain rosette</button></nav>
+<div id="fS" class="in">
+<label>σx (MPa)<input id="sx" type="number" step="any" value="80"></label>
+<label>σy (MPa)<input id="sy" type="number" step="any" value="20"></label>
+<label>τxy (MPa)<input id="txy" type="number" step="any" value="40"></label>
+<label>Plane angle θ (°)<input id="th" type="number" step="any" value="30"></label>
+<label style="flex:1;min-width:220px">Rotate plane<input id="sl" type="range" min="-180" max="180" step="0.5" value="30"></label>
+</div>
+<div id="fR" class="in" hidden>
+<label>Rosette<select id="type"><option value="rect">Rectangular 0/45/90°</option><option value="delta">Delta 0/60/120°</option></select></label>
+<label>εa at 0° (µε)<input id="ea" type="number" step="any" value="600"></label>
+<label><span id="lb"></span><input id="eb" type="number" step="any" value="500"></label>
+<label><span id="lc"></span><input id="ec" type="number" step="any" value="-200"></label>
+<label>E (GPa)<input id="E" type="number" step="any" value="200"></label>
+<label>Poisson’s ratio ν<input id="nu" type="number" step="0.01" value="0.3"></label>
+</div>
+<p id="err" role="alert"></p>
+<div id="out">
+<div class="grid">
+<section><h2 id="mt"></h2><svg id="mohr" viewBox="0 0 440 400" role="img" aria-label="Mohr’s circle"></svg><div id="mn"></div></section>
+<section><h2 id="et"></h2><svg id="elem" viewBox="0 0 400 400" role="img" aria-label="Element diagram"></svg><div id="en"></div></section>
+</div>
+<section style="margin-top:14px"><h2>Results</h2><table id="res"></table></section>
+</div>
+<p><b>Sign conventions:</b> tension and extension are positive. Positive τxy acts in +y on the +x face. Angles are CCW from +x. γ is engineering shear strain.</p>
+</main>
+<script src="calc.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const f = (v, n = 3) => v === null ? 'any (isotropic)' : (Math.abs(v) < 5e-4 ? 0 : v).toFixed(n);
+const line = (x1,y1,x2,y2,col='#17263a',extra='') => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" ${extra}/>`;
+const text = (x,y,s,col='#17263a',anchor='middle') => `<text x="${x}" y="${y}" fill="${col}" text-anchor="${anchor}">${s}</text>`;
+const dot = (x,y,col) => `<circle cx="${x}" cy="${y}" r="5" fill="${col}"/>`;
+function arrow(x1,y1,x2,y2,col){
+  const a = Math.atan2(y2-y1,x2-x1), p = d => `${x2-9*Math.cos(a+d)},${y2-9*Math.sin(a+d)}`;
+  return line(x1,y1,x2,y2,col,'stroke-width="2"') + `<polygon points="${x2},${y2} ${p(.45)} ${p(-.45)}" fill="${col}"/>`;
+}
+let mode = 'S', view = null;
+
+// Shear axis is positive DOWNWARD, so a CCW rotation θ of the plane is a CCW rotation 2θ on the circle.
+function mohr(c, R, d, t, theta, xl, yl, unit){
+  const cx = 220, cy = 200, k = 140 / (R || 1), X = v => cx + (v - c) * k, Y = v => cy + v * k;
+  const t2 = 2 * theta * Math.PI / 180;
+  const sn = c + d*Math.cos(t2) + t*Math.sin(t2), tn = -d*Math.sin(t2) + t*Math.cos(t2);
+  let s = line(10,cy,430,cy) + text(430,cy-8,`${xl} (${unit}) →`,undefined,'end');
+  const ax = X(0);
+  if (ax > 10 && ax < 430) s += line(ax,20,ax,380) + text(ax+5,390,`${yl} (${unit}) ↓ +`,undefined,'start');
+  else s += text(10,390,`${yl} positive downward (${unit}); zero of ${xl} is off-scale`,undefined,'start');
+  s += `<circle cx="${cx}" cy="${cy}" r="${R*k}" fill="none" stroke="#1763a6" stroke-width="2"/>`;
+  s += line(X(c+d),Y(t),X(c-d),Y(-t),'#888','stroke-dasharray="5 4"') + line(cx,cy,X(sn),Y(tn),'#b8322a','stroke-width="2"');
+  s += dot(X(c+d),Y(t),'#17263a') + text(X(c+d),Y(t)+(t<0?-10:18),'X (θ=0°)');
+  s += dot(X(c-d),Y(-t),'#888') + text(X(c-d),Y(-t)+(t>0?-10:18),'Y (θ=90°)');
+  s += dot(X(sn),Y(tn),'#b8322a') + text(X(sn),Y(tn)-10,'N','#b8322a');
+  s += dot(X(c+R),cy,'#1d7a55') + text(X(c+R)+4,cy+18,'1','#1d7a55') + dot(X(c-R),cy,'#1d7a55') + text(X(c-R)-4,cy+18,'2','#1d7a55');
+  s += text(cx,cy+18,`C ${f(c,1)}`) + text(cx,16,`R = ${f(R,2)}, 2θ = ${f(2*theta,1)}° from CX`,'#b8322a');
+  $('mohr').innerHTML = s;
+  view = { cx, cy, x: Math.atan2(-t, d) };
+}
+
+// Rotated element: faces n (θ) and t (θ+90). Arrows show true directions.
+function element(r, th){
+  const a = th*Math.PI/180, P = (u,v) => [200+u*Math.cos(a)-v*Math.sin(a), 200-(u*Math.sin(a)+v*Math.cos(a))];
+  const corners = [[-60,-60],[60,-60],[60,60],[-60,60]].map(p=>P(...p).join()).join(' ');
+  let s = arrow(20,380,80,380,'#888') + text(90,384,'x') + arrow(20,380,20,320,'#888') + text(20,312,'y');
+  s += `<polygon points="${corners}" fill="#e4eef6" stroke="#17263a" stroke-width="2"/>`;
+  s += line(200,200,330,200,'#888','stroke-dasharray="4 4"') + line(200,200,...P(130,0),'#b8322a','stroke-dasharray="4 4"');
+  for (let i = 0; i < 4; i++) {
+    const q = i*Math.PI/2, F = (n,m) => P(n*Math.cos(q)-m*Math.sin(q), n*Math.sin(q)+m*Math.cos(q));
+    const sig = i % 2 ? r.sn90 : r.sn;
+    if (Math.abs(sig) > 5e-4) s += arrow(...F(sig>0?68:120,0), ...F(sig>0?120:68,0), '#1763a6');
+    const tau = (i % 2 ? -1 : 1) * r.tnt;
+    if (Math.abs(tau) > 5e-4) { const g = Math.sign(tau); s += arrow(...F(72,-45*g), ...F(72,45*g), '#b8322a'); }
+  }
+  s += text(...P(150,0),'n') + text(200,20,`θ = ${f(th,1)}° CCW from x`);
+  $('elem').innerHTML = s;
+  $('en').innerHTML = `σn = ${f(r.sn)} MPa, σt = ${f(r.sn90)} MPa, τnt = ${f(r.tnt)} MPa`;
+}
+
+// Gauge layout (solid) and principal directions (dashed).
+function gauges(type, r){
+  const ang = type === 'rect' ? [0,45,90] : [0,60,120];
+  const E = (deg,len) => [200+len*Math.cos(deg*Math.PI/180), 200-len*Math.sin(deg*Math.PI/180)];
+  let s = '';
+  ang.forEach((g,i) => s += line(200,200,...E(g,120),'#1763a6','stroke-width="8"') + text(...E(g,145),`${'abc'[i]} ${g}°`,'#1763a6'));
+  if (r.p1 !== null) [[r.p1,'ε1','#b8322a'],[r.p2,'ε2','#1d7a55']].forEach(([p,n,col]) =>
+    s += line(...E(p+180,165),...E(p,165),col,'stroke-width="2" stroke-dasharray="7 5"') + text(...E(p,180),n,col));
+  $('elem').innerHTML = s;
+  $('en').textContent = r.p1 === null ? 'Equal principal strains: every direction is principal.' : `ε1 at ${f(r.p1,2)}°, ε2 at ${f(r.p2,2)}° (CCW from gauge a)`;
+}
+
+function update(){
+  const ids = mode === 'S' ? ['sx','sy','txy','th'] : ['ea','eb','ec','E','nu'];
+  const v = ids.map(i => $(i).value.trim() === '' ? NaN : Number($(i).value));
+  const type = $('type').value;
+  $('lb').textContent = `εb at ${type==='rect'?45:60}° (µε)`;
+  $('lc').textContent = `εc at ${type==='rect'?90:120}° (µε)`;
+  let msg = v.every(Number.isFinite) ? '' : 'Enter a number in every field.';
+  if (!msg && mode === 'R' && !(v[3] > 0 && v[4] > -1 && v[4] < 0.5)) msg = 'Use E > 0 and −1 < ν < 0.5.';
+  $('err').textContent = msg; $('out').hidden = !!msg;
+  if (msg) return;
+  let rows;
+  if (mode === 'S') {
+    const [sx,sy,t,th] = v, r = stress(...v);
+    $('mt').textContent = 'Mohr’s circle (stress)'; $('et').textContent = 'Rotated stress element';
+    $('mn').textContent = 'Drag on the circle to rotate the plane.';
+    mohr(r.c, r.R, (sx-sy)/2, t, th, 'σ', 'τ', 'MPa'); element(r, th);
+    rows = [['Principal stress σ1 (MPa)',r.s1],['Principal stress σ2 (MPa)',r.s2],['Direction of σ1 (°)',r.p1],['Direction of σ2 (°)',r.p2],
+      ['Max in-plane shear (MPa)',r.R],['Plane of +max shear (°)',r.ts],['Normal stress on max shear planes (MPa)',r.c],['Absolute max shear, σ3 = 0 (MPa)',r.absMax],
+      ['σn on selected plane (MPa)',r.sn],['τnt on selected plane (MPa)',r.tnt],['σ on perpendicular plane (MPa)',r.sn90]];
+  } else {
+    const r = rosette(type, ...v);
+    $('mt').textContent = 'Mohr’s circle (strain)'; $('et').textContent = 'Rosette and principal directions';
+    $('mn').textContent = 'Vertical axis is γ/2.';
+    mohr((r.ex+r.ey)/2, r.gmax/2, (r.ex-r.ey)/2, r.gxy/2, 0, 'ε', 'γ/2', 'µε'); gauges(type, r); view = null;
+    rows = [['εx (µε)',r.ex],['εy (µε)',r.ey],['Engineering shear γxy (µε)',r.gxy],['Principal strain ε1 (µε)',r.e1],['Principal strain ε2 (µε)',r.e2],
+      ['Direction of ε1 (°)',r.p1],['Direction of ε2 (°)',r.p2],['Max in-plane γ (µε)',r.gmax],['Out-of-plane strain εz (µε)',r.e3],
+      ['σx (MPa)',r.sx],['σy (MPa)',r.sy],['τxy (MPa)',r.txy],['Principal stress σ1 (MPa)',r.s1],['Principal stress σ2 (MPa)',r.s2]];
+  }
+  $('res').innerHTML = rows.map(([n,x]) => `<tr><td>${n}</td><td>${f(x)}</td></tr>`).join('');
+}
+function setMode(m){ mode = m; $('fS').hidden = m!=='S'; $('fR').hidden = m!=='R'; $('bS').setAttribute('aria-pressed',m==='S'); $('bR').setAttribute('aria-pressed',m==='R'); update(); }
+$('bS').onclick = () => setMode('S'); $('bR').onclick = () => setMode('R');
+document.querySelectorAll('input,select').forEach(e => e.addEventListener('input', () => {
+  if (e.id === 'sl') $('th').value = e.value;
+  if (e.id === 'th') $('sl').value = e.value;
+  update();
+}));
+function drag(e){
+  if (!view || !(e.buttons & 1)) return;
+  const b = $('mohr').getBoundingClientRect(), x = (e.clientX-b.left)*440/b.width - view.cx, y = view.cy - (e.clientY-b.top)*400/b.height;
+  const th = Math.round(wrap((Math.atan2(y,x)-view.x)*90/Math.PI)*2)/2;
+  $('th').value = $('sl').value = th; update();
+}
+$('mohr').addEventListener('pointerdown', drag); $('mohr').addEventListener('pointermove', drag);
+update();
+</script>
+</body>
+</html>
